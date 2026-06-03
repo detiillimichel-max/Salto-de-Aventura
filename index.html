@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<!-- Playables SDK -->
+<script>// Playables SDK v1.0.0
+// Game lifecycle bridge: rAF-based game-ready detection + event communication
+(function() {
+  'use strict';
+
+  // Idempotency: skip if already initialized (e.g., server-side injection
+  // followed by client-side inject-javascript via the Bloks webview component).
+  if (window.playablesSDK) return;
+
+  var HANDLER_NAME = 'playablesGameEventHandler';
+  var ANDROID_BRIDGE_NAME = '_MetaPlayablesBridge';
+  var RAF_FRAME_THRESHOLD = 3;
+
+  var gameReadySent = false;
+  var firstInteractionSent = false;
+  var errorSent = false;
+  var frameCount = 0;
+  var originalRAF = window.requestAnimationFrame;
+
+  // --- Transport Layer ---
+
+  function hasIOSBridge() {
+    return !!(window.webkit &&
+              window.webkit.messageHandlers &&
+              window.webkit.messageHandlers[HANDLER_NAME]);
+  }
+
+  function hasAndroidBridge() {
+    return !!(window[ANDROID_BRIDGE_NAME] &&
+              typeof window[ANDROID_BRIDGE_NAME].postEvent === 'function');
+  }
+
+  function isInIframe() {
+    return !!(window.parent && window.parent !== window);
+  }
+
+  function sendEvent(eventName, payload) {
+    var message = {
+      type: eventName,
+      payload: payload || {},
+      timestamp: Date.now()
+    };
+
+    if (hasIOSBridge()) {
+      try {
+        window.webkit.messageHandlers[HANDLER_NAME].postMessage(message);
+      } catch (e) { /* ignore */ }
+      return;
+    }
+
+    if (hasAndroidBridge()) {
+    try {
+      var p = payload || {};
+      p.__secureToken = window.__fbAndroidBridgeAuthToken || '';
+      p.timestamp = message.timestamp;
+      window[ANDROID_BRIDGE_NAME].postEvent(
+        eventName,
+        JSON.stringify(p)
+      );
+    } catch (e) { /* ignore */ }
+    return;
+  }
+
+    if (isInIframe()) {
+      try {
+        window.parent.postMessage(message, '*');
+      } catch (e) { /* ignore */ }
+      return;
+    }
+  }
+
+  // --- rAF Game-Ready Detection ---
+
+  function onFrame() {
+    if (gameReadySent) return;
+
+    frameCount++;
+    if (frameCount >= RAF_FRAME_THRESHOLD) {
+      gameReadySent = true;
+      sendEvent('game_ready', {
+        frame_count: frameCount,
+        detected_at: Date.now()
+      });
+      return;
+    }
+
+    originalRAF.call(window, onFrame);
+  }
+
+  if (originalRAF) {
+    window.requestAnimationFrame = function(callback) {
+      if (!gameReadySent) {
+        return originalRAF.call(window, function(timestamp) {
+          frameCount++;
+          if (frameCount >= RAF_FRAME_THRESHOLD && !gameReadySent) {
+            gameReadySent = true;
+            sendEvent('game_ready', {
+              frame_count: frameCount,
+              detected_at: Date.now()
+            });
+          }
+          callback(timestamp);
+        });
+      }
+      return originalRAF.call(window, callback);
+    };
+  }
+
+  // --- First User Interaction Detection ---
+
+  function setupFirstInteractionDetection() {
+    var events = ['touchstart', 'mousedown', 'keydown'];
+
+    function onFirstInteraction() {
+      if (firstInteractionSent) return;
+      firstInteractionSent = true;
+      sendEvent('user_interaction_start', null);
+
+      for (var i = 0; i < events.length; i++) {
+        document.removeEventListener(events[i], onFirstInteraction, true);
+      }
+    }
+
+    for (var i = 0; i < events.length; i++) {
+      document.addEventListener(events[i], onFirstInteraction, true);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setupFirstInteractionDetection);
+  } else {
+    setupFirstInteractionDetection();
+  }
+
+  // --- Auto Error Capture ---
+
+  window.addEventListener('error', function(event) {
+    if (errorSent) return;
+    errorSent = true;
+    sendEvent('error', {
+      message: event.message || 'Unknown error',
+      source: event.filename || '',
+      lineno: event.lineno || 0,
+      colno: event.colno || 0,
+      auto_captured: true
+    });
+  });
+
+  window.addEventListener('unhandledrejection', function(event) {
+    if (errorSent) return;
+    errorSent = true;
+    var reason = event.reason;
+    sendEvent('error', {
+      message: (reason instanceof Error) ? reason.message : String(reason),
+      type: 'unhandled_promise_rejection',
+      auto_captured: true
+    });
+  });
+
+  // --- Public API ---
+
+  window.playablesSDK = {
+    complete: function(score) {
+      sendEvent('game_ended', {
+        score: score,
+        completed: true
+      });
+    },
+
+    error: function(message) {
+      if (errorSent) return;
+      errorSent = true;
+      sendEvent('error', {
+        message: message || 'Unknown error',
+        auto_captured: false
+      });
+    },
+
+    sendEvent: function(eventName, payload) {
+      if (!eventName || typeof eventName !== 'string') return;
+      sendEvent(eventName, payload);
+    }
+  };
+
+  // Kick off rAF detection in case no game code calls rAF immediately
+  if (originalRAF) {
+    originalRAF.call(window, onFrame);
+  }
+})();</script>
+<!-- PLAYABLE_TOUCH_PATCH_V1 --><script>
+(function() {
+  if (window.__playableTouchPatchInstalled) return;
+  window.__playableTouchPatchInstalled = true;
+  var origAdd = EventTarget.prototype.addEventListener;
+  var blockedTypes = { touchstart: 1, touchmove: 1, wheel: 1 };
+  EventTarget.prototype.addEventListener = function(type, listener, options) {
+    if (blockedTypes[type]) {
+      if (options === undefined || options === null) {
+        options = { passive: true };
+      } else if (typeof options === 'boolean') {
+        options = { capture: options, passive: true };
+      } else {
+        options = Object.assign({}, options, { passive: true });
+      }
+    }
+    return origAdd.call(this, type, listener, options);
+  };
+})();
+</script><script>window.Intl=window.Intl||{};Intl.t=function(s){return(Intl._locale&&Intl._locale[s])||s;};</script>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Moto Rampage</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0a0e17" />
+<style>
+ :root { --bg:#0a0e17; --panel:#121a2a; --accent:#ff3b30; --accent2:#00e5ff; --gold:#ffd700; --text:#e8f0ff; --muted:#8aa0c5; }
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;height:100%;background:#000;font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial,sans-serif;overscroll-behavior:none;touch-action:none}
+#wrap{position:fixed;inset:0;display:grid;place-items:center;background:radial-gradient(1200px 800px at 50% -20%,#1a2440 0%,#0a0e17 60%);}
+canvas{display:block;background:linear-gradient(#87CEEB,#a0d8ef 40%,#cdefff 70%);width:100vw;height:100vh}
+.hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:10px 14px;pointer-events:none;z-index:10}
+.hud .left,.hud .right{display:flex;gap:12px;align-items:center}
+.pill{background:rgba(10,14,23,.7);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.08);color:var(--text);padding:8px 12px;border-radius:999px;font-weight:700;font-size:14px;display:flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,.35)}
+.btn{pointer-events:auto;cursor:pointer;user-select:none}
+#controls{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-between;padding:18px;z-index:10;pointer-events:none}
+.touch{pointer-events:auto;width:120px;height:120px;border-radius:28px;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.02));border:1px solid rgba(255,255,255,.12);display:grid;place-items:center;backdrop-filter:blur(10px);box-shadow:0 10px 30px rgba(0,0,0,.4);touch-action:none;font-size:48px}
+.touch:active{background:rgba(255,255,255,.15)}
+.overlay{position:fixed;inset:0;display:grid;place-items:center;background:rgba(5,8,14,.85);backdrop-filter:blur(10px);z-index:20;opacity:0;pointer-events:none;transition:.25s}
+.overlay.show{opacity:1;pointer-events:auto}
+.card{width:min(92vw,420px);background:linear-gradient(180deg,#141e32,#0f1626);border:1px solid rgba(255,255,255,.08);border-radius:24px;padding:24px;box-shadow:0 20px 80px rgba(0,0,0,.6);color:var(--text);text-align:center}
+.card h1{margin:0 0 8px;font-size:36px;letter-spacing:.5px}
+.bigbtn{display:block;width:100%;padding:16px;border-radius:14px;border:0;background:linear-gradient(180deg,#ff5a4f,#ff2d20);color:white;font-weight:800;font-size:18px;cursor:pointer;box-shadow:0 10px 30px rgba(255,59,48,.35);margin-top:8px}
+.bigbtn.secondary{background:linear-gradient(180deg,#2a3a5e,#1e2a44);box-shadow:none}
+.row{display:flex;gap:10px;margin-top:10px}
+.shop-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0;max-height:50vh;overflow:auto;padding-right:4px}
+.item{background:#0c1322;border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:12px;text-align:left}
+.item h3{margin:0 0 4px;font-size:16px}
+.item .price{color:var(--gold);font-weight:700}
+.item button{margin-top:8px;width:100%;padding:10px;border-radius:10px;border:0;background:#1f2c4a;color:#fff;font-weight:700;cursor:pointer}
+.item.owned button{background:#2e7d32}
+.badge{display:inline-block;padding:4px 8px;border-radius:999px;background:rgba(0,229,255,.15);color:var(--accent2);font-size:12px;font-weight:700;margin-left:6px}
+.logo{font-weight:900;font-size:42px;letter-spacing:1px;background:linear-gradient(180deg,#fff,#a8c7ff);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:0 6px 30px rgba(0,229,255,.25)}
+.sub{color:var(--muted);font-size:13px;margin-top:4px}
+#shopModal .card{width:min(94vw,560px)}
+.tabs{display:flex;gap:8px;margin-bottom:12px}
+.tab{flex:1;padding:10px;border-radius:10px;background:#0c1322;border:1px solid rgba(255,255,255,.08);color:var(--muted);font-weight:700;cursor:pointer}
+.tab.active{background:#1f2c4a;color:#fff}
+.hint{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.6);color:#fff;padding:8px 12px;border-radius:999px;font-size:13px;z-index:9;pointer-events:none;opacity:.9;transition:opacity .5s}
+
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game"></canvas></div>
+
+<div class="hud">
+  <div class="left">
+    <div class="pill">🪙 <span id="coins">0</span></div>
+    <div class="pill">📏 <span id="dist">0m</span></div>
+    <div class="pill">❤️ <span id="lives">3</span></div>
+  </div>
+  <div class="right">
+    <div class="pill btn" id="shopBtn">🛒 Loja</div>
+    <div class="pill btn" id="pauseBtn">⏸️</div>
+  </div>
+</div>
+
+<div id="controls">
+  <div class="touch" id="leftBtn">◀️</div>
+  <div class="touch" id="rightBtn">▶️</div>
+</div>
+
+<div class="hint" id="hint">Segure esquerda/direita para inclinar no ar</div>
+
+<div class="overlay show" id="startOverlay">
+  <div class="card">
+    <div class="logo">MOTO RAMPAGE</div>
+    <div class="sub">Endless stunt runner</div>
+    <p>Rampas 45°, loops, moedas e obstáculos. A moto corre sozinha, você controla a inclinação no ar. Pouse com as rodas para sobreviver!</p>
+    <button class="bigbtn" id="playBtn">JOGAR</button>
+    <div class="row">
+      <button class="bigbtn secondary" id="startShopBtn">Loja</button>
+      <button class="bigbtn secondary" id="howBtn">Como Jogar</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="gameOverOverlay">
+  <div class="card">
+    <h1>Wiped Out!</h1>
+    <p id="finalStats">Você pilotou 0m e coletou 0 moedas.</p>
+    <button class="bigbtn" id="retryBtn">TENTAR NOVAMENTE</button>
+    <button class="bigbtn secondary" id="goShopBtn">Loja</button>
+  </div>
+</div>
+
+<div class="overlay" id="shopModal">
+  <div class="card">
+    <h1>Loja <span class="badge" id="shopCoins">0 🪙</span></h1>
+    <div class="tabs">
+      <div class="tab active" data-tab="bikes">Motos</div>
+      <div class="tab" data-tab="helmets">Capacetes</div>
+    </div>
+    <div class="shop-grid" id="shopGrid"></div>
+    <button class="bigbtn secondary" id="closeShop">Fechar</button>
+  </div>
+</div>
+
+<script>
+(()=>{const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');let W=0,H=0,DPR=Math.min(window.devicePixelRatio||1,2);
+function resize(){W=canvas.width=innerWidth*DPR;H=canvas.height=innerHeight*DPR;canvas.style.width=innerWidth+'px';canvas.style.height=innerHeight+'px';}
+addEventListener('resize',resize);resize();
+const STATE={START:0,PLAYING:1,GAMEOVER:2,PAUSED:3};let state=STATE.START,lastTime=0;
+const gravity=2400,baseSpeed=420;let speed=baseSpeed,distance=0,coins=parseInt(localStorage.getItem('mr_coins')||'0'),lives=3,best=parseInt(localStorage.getItem('mr_best')||'0'),tiltInput=0,worldX=0;const camOffset=W*0.3;
+const bike={x:200,y:0,vx:speed,vy:0,angle:0,angularVel:0,width:64,height:36,onGround:false,onLoop:false,loop:null,loopAngle:Math.PI,crashTimer:0};
+const defaultBike={id:'stock',name:'Stock Rider',color:'#ff3b30',price:0},defaultHelmet={id:'none',name:'No Helmet',color:'#888',price:0};
+const bikes=[defaultBike,{id:'neon',name:'Neon Blast',color:'#00e5ff',price:150},{id:'viper',name:'Viper',color:'#7cff00',price:350},{id:'ember',name:'Ember',color:'#ff9500',price:600},{id:'phantom',name:'Phantom',color:'#b388ff',price:1000}];
+const helmets=[defaultHelmet,{id:'red',name:'Red Stripe',color:'#ff3b30',price:80},{id:'camo',name:'Camo',color:'#6b8e23',price:200},{id:'gold',name:'Gold Crown',color:'#ffd700',price:500},{id:'cyber',name:'Cyber',color:'#00e5ff',price:900}];
+let ownedBikes=JSON.parse(localStorage.getItem('mr_ownedBikes')||'["stock"]');let ownedHelmets=JSON.parse(localStorage.getItem('mr_ownedHelmets')||'["none"]');let selectedBikeId=localStorage.getItem('mr_bike')||'stock';let selectedHelmetId=localStorage.getItem('mr_helmet')||'none';
+const getBike=()=>bikes.find(b=>b.id===selectedBikeId)||defaultBike;const getHelmet=()=>helmets.find(h=>h.id===selectedHelmetId)||defaultHelmet;
+const segments=[],coinsArr=[],obstacles=[],particles=[];let nextGenX=0;const groundY=()=>H*0.72;const flatY=groundY();
+function resetWorld(){segments.length=0;coinsArr.length=0;obstacles.length=0;particles.length=0;nextGenX=0;worldX=0;bike.x=200;bike.y=flatY-40;bike.vx=speed;bike.vy=0;bike.angle=0;bike.angularVel=0;bike.onGround=true;bike.onLoop=false;bike.crashTimer=0;distance=0;lives=3;speed=baseSpeed;pushSegment({type:'flat',x1:0,x2:800,y1:flatY,y2:flatY});nextGenX=800;for(let i=0;i<8;i++)genChunk();}
+function pushSegment(s){s.y1=s.y1??flatY;s.y2=s.y2??flatY;s.angle=Math.atan2(s.y2-s.y1,s.x2-s.x1);segments.push(s);if(segments.length>200)segments.splice(0,50);}
+function genChunk(){const types=['flat','rampUp','rampDown','gap','loop','flat'];const pick=types[Math.floor(Math.random()*types.length)];const startX=nextGenX;const startY=segments[segments.length-1].y2;let endX=startX,endY=startY;if(pick==='flat'){const len=300+Math.random()*300;endX=startX+len;pushSegment({type:'flat',x1:startX,x2:endX,y1:startY,y2:startY});maybeAddCoins(startX,endX,startY);if(Math.random()<0.35)pushObstacle(endX-80,startY);}else if(pick==='rampUp'){const len=150;endX=startX+len;endY=startY-len;pushSegment({type:'ramp',x1:startX,x2:endX,y1:startY,y2:endY});maybeAddCoins(startX,endX,(startY+endY)/2,true);}else if(pick==='rampDown'){const len=150;endX=startX+len;endY=startY+len;if(endY>flatY+120)endY=flatY+120;pushSegment({type:'ramp',x1:startX,x2:endX,y1:startY,y2:endY});}else if(pick==='gap'){const gap=120+Math.random()*100;const land=200+Math.random()*200;pushSegment({type:'gap',x1:startX,x2:startX+gap,y1:startY,y2:startY});endX=startX+gap+land;pushSegment({type:'flat',x1:startX+gap,x2:endX,y1:startY,y2:startY});}else if(pick==='loop'){const approach=120;endX=startX+approach;endY=startY;pushSegment({type:'flat',x1:startX,x2:endX,y1:startY,y2:startY});const r=80;const cx=endX+r;const cy=startY-r;pushSegment({type:'loop',x1:endX,x2:endX+2*r,y1:startY,y2:startY,cx,cy,r});endX+=2*r;pushSegment({type:'flat',x1:endX,x2:endX+200,y1:startY,y2:startY});}nextGenX=endX;}
+function maybeAddCoins(x1,x2,y,air=false){const n=3+Math.floor(Math.random()*3);for(let i=0;i<n;i++){const t=(i+1)/(n+1);const x=x1+(x2-x1)*t;const yy=y-(air?40:30)-Math.sin(t*Math.PI)*20;coinsArr.push({x,y:yy,r:14,collect:false,rot:Math.random()*Math.PI});}}
+function pushObstacle(x,y){obstacles.push({x:x,y:y-28,w:36,h:28,hit:false});}
+function getGroundAt(x){for(let i=segments.length-1;i>=0;i--){const s=segments[i];if(x>=s.x1&&x<=s.x2){if(s.type==='gap')return null;if(s.type==='loop')return null;const t=(x-s.x1)/(s.x2-s.x1);const y=s.y1+(s.y2-s.y1)*t;return{y,angle:s.angle,seg:s};}}return{y:flatY,angle:0};}
+const leftBtn=document.getElementById('leftBtn'),rightBtn=document.getElementById('rightBtn');function setTilt(v){tiltInput=v;}
+function bindHold(el,fnDown,fnUp){el.addEventListener('touchstart',e=>{e.preventDefault();fnDown();});el.addEventListener('touchend',e=>{e.preventDefault();fnUp();});el.addEventListener('mousedown',fnDown);el.addEventListener('mouseup',fnUp);el.addEventListener('mouseleave',fnUp);}
+bindHold(leftBtn,()=>setTilt(-1),()=>setTilt(0));bindHold(rightBtn,()=>setTilt(1),()=>setTilt(0));
+const coinsEl=document.getElementById('coins'),distEl=document.getElementById('dist'),livesEl=document.getElementById('lives'),shopBtn=document.getElementById('shopBtn'),pauseBtn=document.getElementById('pauseBtn'),startOverlay=document.getElementById('startOverlay'),gameOverOverlay=document.getElementById('gameOverOverlay'),playBtn=document.getElementById('playBtn'),retryBtn=document.getElementById('retryBtn'),shopModal=document.getElementById('shopModal'),closeShop=document.getElementById('closeShop'),shopGrid=document.getElementById('shopGrid'),shopCoins=document.getElementById('shopCoins'),startShopBtn=document.getElementById('startShopBtn'),goShopBtn=document.getElementById('goShopBtn'),howBtn=document.getElementById('howBtn'),hint=document.getElementById('hint');
+function updateHUD(){coinsEl.textContent=coins;distEl.textContent=Math.floor(distance)+'m';livesEl.textContent=lives;shopCoins.textContent=coins+' 🪙';}
+function showShop(){shopModal.classList.add('show');renderShop();}function hideShop(){shopModal.classList.remove('show');}
+let shopTab='bikes';document.querySelectorAll('.tab').forEach(t=>{t.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));t.classList.add('active');shopTab=t.dataset.tab;renderShop();}});
+function renderShop(){shopGrid.innerHTML='';const list=shopTab==='bikes'?bikes:helmets;const owned=shopTab==='bikes'?ownedBikes:ownedHelmets;const selected=shopTab==='bikes'?selectedBikeId:selectedHelmetId;list.forEach(it=>{const div=document.createElement('div');div.className='item'+(owned.includes(it.id)?' owned':'');div.innerHTML=`<h3>${it.name}${it.id===selected?'<span class="badge">Equipado</span>':''}</h3><div class="price">${it.price>0?it.price+' 🪙':'Grátis'}</div><button>${owned.includes(it.id)?(it.id===selected?'Equipado':'Equipar'):'Comprar'}</button>`;const btn=div.querySelector('button');btn.onclick=()=>{if(owned.includes(it.id)){if(shopTab==='bikes'){selectedBikeId=it.id;localStorage.setItem('mr_bike',it.id);}else{selectedHelmetId=it.id;localStorage.setItem('mr_helmet',it.id);}renderShop();}else{if(coins>=it.price){coins-=it.price;localStorage.setItem('mr_coins',coins);owned.push(it.id);if(shopTab==='bikes'){ownedBikes=owned;localStorage.setItem('mr_ownedBikes',JSON.stringify(owned));selectedBikeId=it.id;localStorage.setItem('mr_bike',it.id);}else{ownedHelmets=owned;localStorage.setItem('mr_ownedHelmets',JSON.stringify(owned));selectedHelmetId=it.id;localStorage.setItem('mr_helmet',it.id);}updateHUD();renderShop();}else{btn.textContent='Sem moedas';setTimeout(renderShop,800);}}};shopGrid.appendChild(div);});}
+shopBtn.onclick=showShop;startShopBtn.onclick=showShop;goShopBtn.onclick=()=>{gameOverOverlay.classList.remove('show');showShop();};closeShop.onclick=hideShop;pauseBtn.onclick=()=>{if(state===STATE.PLAYING){state=STATE.PAUSED;pauseBtn.textContent='▶️';}else if(state===STATE.PAUSED){state=STATE.PLAYING;pauseBtn.textContent='⏸️';requestAnimationFrame(loop);}};playBt
